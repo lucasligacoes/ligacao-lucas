@@ -28,7 +28,9 @@ PROFILE = BASE / "profile"
 REC_DIR = BASE / "recordings"
 LOG = BASE / "call.log"
 RESULT = BASE / "call_result.json"
-CHROME = "/home/hatch/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome"
+# No hardcoded Chromium path: Playwright uses its own bundled Chromium
+# (chromium-1255 on the author VM, chromium-1260 in the Codespace).
+# A fixed /home/hatch/... path breaks in the Codespace (HOME=/home/vscode).
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36"
 PITCH = BASE / "lucas_pitch.wav"
 
@@ -225,7 +227,6 @@ def main():
             headless=True,
             proxy={"server": "http://127.0.0.1:8899"},
             ignore_https_errors=True,
-            executable_path=CHROME,
             args=[
                 "--no-sandbox",
                 "--disable-dev-shm-usage",

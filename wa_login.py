@@ -126,7 +126,6 @@ def main():
             headless=True,
             proxy=proxy,
             ignore_https_errors=True,
-            executable_path="/home/hatch/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome",
             args=[
                 "--no-sandbox",
                 "--disable-dev-shm-usage",
