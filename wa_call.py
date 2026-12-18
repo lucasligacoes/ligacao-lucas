@@ -198,10 +198,15 @@ def wait_for_true_connection(page, timeout=60):
         t = call_timer_seconds(txt)
         if t is None:
             # Timer unreadable: if the call has been up a while (End-call
-            # visible, no ringing text anywhere) the other end answered.
+            # visible) and the PANEL itself no longer shows ringing text,
+            # the other end answered and the timer element is just not in
+            # the button's ancestors — treat as connected so the pitch
+            # plays. (Checking the whole page body was wrong: a stale
+            # "Ligando" elsewhere blocked this fallback even after the
+            # panel went quiet.)
             if (time.time() - start > 25 and end_call_button_visible(page)
-                    and not page_has_connecting_text(page)):
-                return True, "fallback: end-call visible 25s+, no ringing text, timer unreadable"
+                    and not re.search(r"conectando|ligando|chamando|connecting|calling|ringing", txt, re.I)):
+                return True, "fallback: end-call visible 25s+, panel quiet, timer unreadable"
             page.wait_for_timeout(1000)
             continue
         if last_timer is None:
