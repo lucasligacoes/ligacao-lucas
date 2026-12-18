@@ -143,7 +143,7 @@ def main():
         )
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         log("opening web.whatsapp.com")
-        page.goto("https://web.whatsapp.com", wait_until="domcontentloaded")
+        page.goto("https://web.whatsapp.com", wait_until="domcontentloaded", timeout=120000)
         set_status("waiting_qr")
         last_good = 0
         while True:

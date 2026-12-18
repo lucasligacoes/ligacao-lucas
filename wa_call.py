@@ -243,7 +243,7 @@ def main():
             user_agent=UA,
         )
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        page.goto("https://web.whatsapp.com", wait_until="domcontentloaded")
+        page.goto("https://web.whatsapp.com", wait_until="domcontentloaded", timeout=120000)
         page.wait_for_timeout(8000)
         if not is_logged_in(page):
             ev("error", "not logged in — scan qr.png first")
@@ -253,7 +253,7 @@ def main():
         ev("logged_in")
 
         # Open the chat via send link
-        page.goto(f"https://web.whatsapp.com/send?phone={phone}", wait_until="domcontentloaded")
+        page.goto(f"https://web.whatsapp.com/send?phone={phone}", wait_until="domcontentloaded", timeout=120000)
         # Wait until the chat pane header shows (call buttons appear) — the
         # send link is slow through the proxy; 6s was not enough.
         try:
