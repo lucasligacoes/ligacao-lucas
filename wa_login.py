@@ -24,6 +24,20 @@ import time
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
+
+def _proxy_kw():
+    """Proxy for Chromium: LUCAS_PROXY env var, or none (direct internet)."""
+    p = os.environ.get("LUCAS_PROXY", "")
+    return {"proxy": {"server": p}} if p else {}
+
+
+def _chrome_kw():
+    """Chromium executable: LUCAS_CHROME env var, else Playwright default."""
+    c = os.environ.get("LUCAS_CHROME", "")
+    if c and os.path.exists(c):
+        return {"executable_path": c}
+    return {}
+
 from pyzbar.pyzbar import decode as zbar_decode
 from PIL import Image
 
@@ -112,8 +126,9 @@ def click_reload(page):
 
 
 def get_proxy():
-    """Local forward proxy (no auth) that adds egress auth itself."""
-    return {"server": "http://127.0.0.1:8899"}
+    """Proxy for Chromium: LUCAS_PROXY env var, or None (direct internet)."""
+    p = os.environ.get("LUCAS_PROXY", "")
+    return {"server": p} if p else None
 
 
 def main():

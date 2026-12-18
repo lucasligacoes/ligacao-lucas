@@ -25,6 +25,20 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
+def _proxy_kw():
+    """Proxy for Chromium: LUCAS_PROXY env var, or none (direct internet)."""
+    p = os.environ.get("LUCAS_PROXY", "")
+    return {"proxy": {"server": p}} if p else {}
+
+
+def _chrome_kw():
+    """Chromium executable: LUCAS_CHROME env var, else Playwright default."""
+    c = os.environ.get("LUCAS_CHROME", "")
+    if c and os.path.exists(c):
+        return {"executable_path": c}
+    return {}
+
+
 # Reuse the true-connection detection from wa_call.py (pure helpers, no I/O).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from wa_call import is_logged_in, wait_for_true_connection
@@ -116,9 +130,9 @@ def main():
         ctx = p.chromium.launch_persistent_context(
             str(PROFILE),
             headless=True,
-            proxy={"server": "http://127.0.0.1:8899"},
+            **_proxy_kw(),
             ignore_https_errors=True,
-            executable_path=CHROME,
+            **_chrome_kw(),
             args=[
                 "--no-sandbox",
                 "--disable-dev-shm-usage",

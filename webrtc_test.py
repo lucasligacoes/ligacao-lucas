@@ -8,6 +8,20 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
+def _proxy_kw():
+    """Proxy for Chromium: LUCAS_PROXY env var, or none (direct internet)."""
+    p = os.environ.get("LUCAS_PROXY", "")
+    return {"proxy": {"server": p}} if p else {}
+
+
+def _chrome_kw():
+    """Chromium executable: LUCAS_CHROME env var, else Playwright default."""
+    c = os.environ.get("LUCAS_CHROME", "")
+    if c and os.path.exists(c):
+        return {"executable_path": c}
+    return {}
+
+
 BASE = Path(__file__).resolve().parent
 CHROME = "/home/hatch/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome"
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36"
@@ -22,9 +36,9 @@ try:
         ctx = p.chromium.launch_persistent_context(
             str(BASE / "profile"),
             headless=True,
-            proxy={"server": "http://127.0.0.1:8899"},
+            **_proxy_kw(),
             ignore_https_errors=True,
-            executable_path=CHROME,
+            **_chrome_kw(),
             args=["--no-sandbox", "--disable-dev-shm-usage",
                   "--use-fake-ui-for-media-stream",
                   "--proxy-bypass-list=<-loopback>",
