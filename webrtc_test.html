@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html><body>
+<pre id="out">running...</pre>
+<script>
+async function run() {
+  const out = [];
+  const log = (s) => { out.push(s); document.getElementById('out').textContent = out.join('\n'); };
+  const iceServers = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'turns:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
+    { urls: 'turns:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
+    { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
+    { urls: 'turn:openrelay.metered.ca:80?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
+  ];
+  // Test 1: candidate gathering (default policy)
+  log('=== TEST 1: gathering (default policy) ===');
+  const pc = new RTCPeerConnection({ iceServers });
+  pc.onicecandidate = (e) => { if (e.candidate) log('CANDIDATE: ' + e.candidate.candidate); else log('GATHERING DONE'); };
+  pc.onicecandidateerror = (e) => { log('ICE ERROR: url=' + e.url + ' code=' + e.errorCode + ' text=' + e.errorText); };
+  pc.createDataChannel('test');
+  await pc.setLocalDescription(await pc.createOffer());
+  await new Promise(r => setTimeout(r, 15000));
+  log('--- gathering finished ---');
+
+  // Test 2: full connection FORCED through relay (TURN only).
+  // If this data channel opens, TURN-over-TCP through the proxy works.
+  log('=== TEST 2: relay-only connection (iceTransportPolicy=relay) ===');
+  const relayCfg = { iceServers, iceTransportPolicy: 'relay' };
+  const pc1 = new RTCPeerConnection(relayCfg);
+  const pc2 = new RTCPeerConnection(relayCfg);
+  pc1.onicecandidateerror = (e) => { log('PC1 ICE ERROR: url=' + e.url + ' code=' + e.errorCode + ' text=' + e.errorText); };
+  pc2.onicecandidateerror = (e) => { log('PC2 ICE ERROR: url=' + e.url + ' code=' + e.errorCode + ' text=' + e.errorText); };
+  pc1.onicecandidate = e => { if (e.candidate) { log('PC1 CAND: ' + e.candidate.candidate); pc2.addIceCandidate(e.candidate).catch(()=>{}); } };
+  pc2.onicecandidate = e => { if (e.candidate) { log('PC2 CAND: ' + e.candidate.candidate); pc1.addIceCandidate(e.candidate).catch(()=>{}); } };
+  const dc = pc1.createDataChannel('chat');
+  dc.onopen = () => { log('DATACHANNEL OPEN — relay media path WORKS'); dc.send('hello-via-relay'); };
+  dc.onmessage = (e) => log('DC MSG pc1: ' + e.data);
+  pc2.ondatachannel = (e) => { e.channel.onmessage = (ev) => log('DC MSG pc2: ' + ev.data); e.channel.onopen = () => log('PC2 DC OPEN'); };
+  const o = await pc1.createOffer();
+  await pc1.setLocalDescription(o);
+  await pc2.setRemoteDescription(o);
+  const a = await pc2.createAnswer();
+  await pc2.setLocalDescription(a);
+  await pc1.setRemoteDescription(a);
+  await new Promise(r => setTimeout(r, 25000));
+  log('pc1 connectionState=' + pc1.connectionState + ' ice=' + pc1.iceConnectionState);
+  log('pc2 connectionState=' + pc2.connectionState + ' ice=' + pc2.iceConnectionState);
+  log('DONE');
+}
+run().catch(e => { document.getElementById('out').textContent += '\nERROR: ' + e; });
+</script>
+</body></html>

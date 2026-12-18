@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""Lucas calling program — Stage 1: place a WhatsApp voice call, play the
+pitch into the virtual mic, record the incoming audio.
+
+Usage:
+    wa_call.py <phone> [--duration SECONDS] [--pitch PATH]
+
+- <phone>: digits only, e.g. 5521978603678 (country + area + number).
+- The browser profile (~/workspace/ligacao-lucas/profile) must already be
+  linked to WhatsApp (scan qr.png first). This script stops wa_login.py's
+  browser lock by launching its own persistent context on the same profile.
+- Records incoming call audio to recordings/<phone>_<ts>.wav and writes
+  call_result.json + call.log.
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+BASE = Path(__file__).resolve().parent
+PROFILE = BASE / "profile"
+REC_DIR = BASE / "recordings"
+LOG = BASE / "call.log"
+RESULT = BASE / "call_result.json"
+CHROME = "/home/hatch/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome"
+UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36"
+PITCH = BASE / "lucas_pitch.wav"
+
+LOGGED_IN_SELECTORS = [
+    "[data-testid='chat-list']",
+    "#pane-main",
+    "input[placeholder*='Pesquisar']",
+    "input[placeholder*='Search']",
+]
+CALL_BTN_SELECTORS = [
+    "header [aria-label*='Ligação de voz']",
+    "header [aria-label*='Voice call']",
+    "header span[data-icon='call']",
+    "header span[data-icon='phone']",
+]
+
+
+def log(msg):
+    line = f"{time.strftime('%H:%M:%S')} {msg}"
+    print(line, flush=True)
+    with open(LOG, "a") as f:
+        f.write(line + "\n")
+
+
+def is_logged_in(page):
+    for sel in LOGGED_IN_SELECTORS:
+        try:
+            if page.locator(sel).first.is_visible(timeout=1500):
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def click_if_present(page, text, timeout=3000):
+    try:
+        btn = page.get_by_text(text, exact=False).first
+        if btn.is_visible(timeout=timeout):
+            btn.click(timeout=timeout)
+            log(f"clicked '{text}'")
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def find_call_button(page):
+    # Scope to the conversation header: a second "Ligação de voz" element
+    # (voip_icce_bubble_1on1_call) can exist on the page and breaks strict mode.
+    try:
+        btn = page.get_by_test_id("conversation-header").get_by_role("button", name="Ligação de voz")
+        btn.wait_for(state="visible", timeout=10000)
+        return btn
+    except Exception:
+        pass
+    try:
+        btn = page.get_by_role("button", name="Ligação de voz").first
+        btn.wait_for(state="visible", timeout=5000)
+        return btn
+    except Exception:
+        pass
+    for sel in CALL_BTN_SELECTORS:
+        try:
+            loc = page.locator(sel).first
+            if loc.is_visible(timeout=1500):
+                return loc
+        except Exception:
+            pass
+    return None
+
+
+def call_panel_text(page):
+    """Text of the floating call panel only (scoped to the container of the
+    End-call button). The old code read the whole body, so its mm:ss regex
+    matched chat message timestamps (e.g. '13:36') and reported 'connected'
+    seconds after dialing, while the call was still ringing/connecting."""
+    try:
+        return page.evaluate("""() => {
+          const btns = [...document.querySelectorAll('button')].filter(b => /Desligar|End call/i.test(b.getAttribute('aria-label') || ''));
+          if (!btns.length) return '';
+          let el = btns[0];
+          for (let i = 0; i < 8 && el; i++) {
+            const t = el.innerText || '';
+            if (/\\b\\d{2}:\\d{2}\\b/.test(t) || /conectando|ligando|chamando/i.test(t)) return t;
+            el = el.parentElement;
+          }
+          return '';
+        }""") or ""
+    except Exception:
+        return ""
+
+
+def call_timer_seconds(panel_text):
+    """Call timer in the panel text as total seconds, or None."""
+    m = re.search(r"\b(\d{1,2}):(\d{2})\b", panel_text or "")
+    if not m:
+        return None
+    return int(m.group(1)) * 60 + int(m.group(2))
+
+
+def wait_for_true_connection(page, timeout=60):
+    """Wait until the call is TRULY established: the panel shows a timer
+    that ADVANCES (and no 'Ligando'/'Conectando' state). Returns
+    (connected: bool, reason: str). A timer that never advances means the
+    media never established — do NOT play the pitch in that case."""
+    last_timer = None
+    stuck_since = None
+    start = time.time()
+    while time.time() - start < timeout:
+        txt = call_panel_text(page)
+        low = txt.lower()
+        if ("não atendeu" in low or "não foi possível" in low or "ocupado" in low
+                or "indisponível" in low or "not answered" in low or "unavailable" in low):
+            return False, "call_failed: " + txt[:200].replace("\n", " ")
+        if ("conectando" in low or "ligando" in low or "chamando" in low
+                or "connecting" in low or "calling" in low or "ringing" in low):
+            page.wait_for_timeout(1000)
+            continue
+        t = call_timer_seconds(txt)
+        if t is None:
+            page.wait_for_timeout(1000)
+            continue
+        if last_timer is None:
+            last_timer = t
+            stuck_since = time.time()
+            page.wait_for_timeout(2000)
+            continue
+        if t > last_timer:
+            return True, f"timer {last_timer}s -> {t}s"
+        if time.time() - stuck_since > 15:
+            return False, f"media_not_established: timer stuck at {t}s"
+        page.wait_for_timeout(1000)
+    return False, "timeout: call never truly connected"
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("phone")
+    ap.add_argument("--duration", type=int, default=30, help="seconds to stay on call after connect")
+    ap.add_argument("--pitch", default=str(PITCH))
+    args = ap.parse_args()
+    phone = re.sub(r"\D", "", args.phone)
+    REC_DIR.mkdir(parents=True, exist_ok=True)
+    ts = time.strftime("%Y%m%d_%H%M%S")
+    rec_path = REC_DIR / f"{phone}_{ts}.wav"
+
+    result = {"phone": phone, "ts": ts, "connected": False, "played_pitch": False,
+              "connect_reason": "", "recording": str(rec_path), "events": []}
+
+    def ev(name, detail=""):
+        result["events"].append({"t": time.strftime("%H:%M:%S"), "event": name, "detail": detail})
+        log(f"[{name}] {detail}")
+
+    with sync_playwright() as p:
+        ctx = p.chromium.launch_persistent_context(
+            str(PROFILE),
+            headless=True,
+            proxy={"server": "http://127.0.0.1:8899"},
+            ignore_https_errors=True,
+            executable_path=CHROME,
+            args=[
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+                "--use-fake-ui-for-media-stream",
+                "--autoplay-policy=no-user-gesture-required",
+            ],
+            env={
+                **os.environ,
+                "PULSE_SERVER": "unix:/tmp/pulse-runtime/pulse/native",
+                "XDG_RUNTIME_DIR": "/tmp/pulse-runtime",
+            },
+            viewport={"width": 1280, "height": 800},
+            locale="pt-BR",
+            user_agent=UA,
+        )
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        page.goto("https://web.whatsapp.com", wait_until="domcontentloaded")
+        page.wait_for_timeout(8000)
+        if not is_logged_in(page):
+            ev("error", "not logged in — scan qr.png first")
+            RESULT.write_text(json.dumps(result, indent=2))
+            ctx.close()
+            return 1
+        ev("logged_in")
+
+        # Open the chat via send link
+        page.goto(f"https://web.whatsapp.com/send?phone={phone}", wait_until="domcontentloaded")
+        # Wait until the chat pane header shows (call buttons appear) — the
+        # send link is slow through the proxy; 6s was not enough.
+        try:
+            page.get_by_test_id("conversation-header").get_by_role("button", name="Ligação de voz").wait_for(state="visible", timeout=25000)
+        except Exception:
+            page.wait_for_timeout(5000)
+        ev("chat_opened", phone)
+
+        # Start recording incoming audio (whole call)
+        rec = subprocess.Popen(
+            ["ffmpeg", "-y", "-v", "error", "-f", "pulse", "-i", "call_out.monitor",
+             str(rec_path)],
+            env={**os.environ, "PULSE_SERVER": "unix:/tmp/pulse-runtime/pulse/native",
+                 "XDG_RUNTIME_DIR": "/tmp/pulse-runtime"},
+        )
+        ev("recording_started", str(rec_path))
+
+        btn = find_call_button(page)
+        if btn is None:
+            ev("error", "voice call button not found in chat header")
+            rec.terminate()
+            RESULT.write_text(json.dumps(result, indent=2))
+            ctx.close()
+            return 1
+        btn.click()
+        ev("call_clicked")
+        page.wait_for_timeout(2000)
+        # WhatsApp's own mic dialog: click "Usar o microfone" if it appears
+        click_if_present(page, "Usar o microfone", timeout=4000)
+
+        # Wait for TRUE connection: the panel timer must ADVANCE (not just
+        # appear). The old check matched chat timestamps and reported
+        # 'connected' while the call was still ringing/connecting.
+        connected, reason = wait_for_true_connection(page, timeout=60)
+        result["connected"] = connected
+        result["connect_reason"] = reason
+        if not connected:
+            ev("no_true_connection", reason)
+            rec.terminate()
+            RESULT.write_text(json.dumps(result, indent=2))
+            ctx.close()
+            return 2
+
+        ev("connected", reason)
+        # Play the pitch into the virtual mic
+        play = subprocess.run(
+            ["paplay", "--device=mic_in", args.pitch],
+            env={**os.environ, "PULSE_SERVER": "unix:/tmp/pulse-runtime/pulse/native",
+                 "XDG_RUNTIME_DIR": "/tmp/pulse-runtime"},
+            capture_output=True, text=True, timeout=60,
+        )
+        result["played_pitch"] = play.returncode == 0
+        ev("pitch_played", f"rc={play.returncode}")
+        # Stay on the call for the remaining duration so the other end can reply
+        page.wait_for_timeout(args.duration * 1000)
+        ev("duration_elapsed", f"{args.duration}s")
+
+        # End the call
+        if not click_if_present(page, "Desligar", timeout=3000):
+            click_if_present(page, "End call", timeout=2000)
+        ev("call_ended")
+        page.wait_for_timeout(1000)
+        rec.terminate()
+        try:
+            rec.wait(timeout=5)
+        except Exception:
+            rec.kill()
+        ev("recording_stopped")
+        RESULT.write_text(json.dumps(result, indent=2))
+        ctx.close()
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
