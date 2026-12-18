@@ -104,21 +104,43 @@ def call_panel_text(page):
     """Text of the floating call panel only (scoped to the container of the
     End-call button). The old code read the whole body, so its mm:ss regex
     matched chat message timestamps (e.g. '13:36') and reported 'connected'
-    seconds after dialing, while the call was still ringing/connecting."""
+    seconds after dialing, while the call was still ringing/connecting.
+    Fix (2026-12-18): the timer regex now allows a 1-digit minute
+    (WhatsApp Web shows '0:05', not only '00:05') and the end-call button
+    match also accepts 'Encerrar'."""
     try:
         return page.evaluate("""() => {
-          const btns = [...document.querySelectorAll('button')].filter(b => /Desligar|End call/i.test(b.getAttribute('aria-label') || ''));
+          const btns = [...document.querySelectorAll('button')].filter(b => /Desligar|Encerrar|End call/i.test(b.getAttribute('aria-label') || ''));
           if (!btns.length) return '';
           let el = btns[0];
-          for (let i = 0; i < 8 && el; i++) {
+          for (let i = 0; i < 10 && el; i++) {
             const t = el.innerText || '';
-            if (/\\b\\d{2}:\\d{2}\\b/.test(t) || /conectando|ligando|chamando/i.test(t)) return t;
+            if (/\\b\\d{1,2}:\\d{2}\\b/.test(t) || /conectando|ligando|chamando/i.test(t)) return t;
             el = el.parentElement;
           }
           return '';
         }""") or ""
     except Exception:
         return ""
+
+
+def end_call_button_visible(page):
+    """True when the End-call button is on screen (a call is up or ringing)."""
+    try:
+        return page.evaluate("""() => {
+          return [...document.querySelectorAll('button')].some(b => /Desligar|Encerrar|End call/i.test(b.getAttribute('aria-label') || ''));
+        }""")
+    except Exception:
+        return False
+
+
+def page_has_connecting_text(page):
+    """True when the page shows a ringing/connecting state anywhere."""
+    try:
+        txt = page.evaluate("() => document.body ? document.body.innerText : ''") or ""
+        return bool(re.search(r"conectando|ligando|chamando|connecting|calling|ringing", txt, re.I))
+    except Exception:
+        return False
 
 
 def call_timer_seconds(panel_text):
@@ -133,13 +155,23 @@ def wait_for_true_connection(page, timeout=60):
     """Wait until the call is TRULY established: the panel shows a timer
     that ADVANCES (and no 'Ligando'/'Conectando' state). Returns
     (connected: bool, reason: str). A timer that never advances means the
-    media never established — do NOT play the pitch in that case."""
+    media never established — do NOT play the pitch in that case.
+    Fallback (2026-12-18): if the timer cannot be read but the End-call
+    button has been visible for 25s with no ringing/connecting text anywhere,
+    the call is up (the other end answered) and the timer element is just
+    unreadable — treat as connected so the pitch plays. Without this, a
+    readable-but-unmatched timer left the pitch unplayed even though the
+    other end had answered."""
     last_timer = None
     stuck_since = None
     start = time.time()
+    last_log = 0
     while time.time() - start < timeout:
         txt = call_panel_text(page)
         low = txt.lower()
+        if time.time() - last_log > 5:
+            last_log = time.time()
+            log(f"wait_conn panel={txt[:120]!r} end_btn={end_call_button_visible(page)}")
         if ("não atendeu" in low or "não foi possível" in low or "ocupado" in low
                 or "indisponível" in low or "not answered" in low or "unavailable" in low):
             return False, "call_failed: " + txt[:200].replace("\n", " ")
@@ -149,6 +181,11 @@ def wait_for_true_connection(page, timeout=60):
             continue
         t = call_timer_seconds(txt)
         if t is None:
+            # Timer unreadable: if the call has been up a while (End-call
+            # visible, no ringing text anywhere) the other end answered.
+            if (time.time() - start > 25 and end_call_button_visible(page)
+                    and not page_has_connecting_text(page)):
+                return True, "fallback: end-call visible 25s+, no ringing text, timer unreadable"
             page.wait_for_timeout(1000)
             continue
         if last_timer is None:
