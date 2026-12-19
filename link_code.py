@@ -143,6 +143,10 @@ def main():
         m = re.search(r"\b([A-Z0-9]{4}-[A-Z0-9]{4})\b", body)
         if m:
             print("LINK_CODE:", m.group(1))
+        # Keep the browser open for 10 minutes — the code is tied to this
+        # live session and dies if the browser closes before Heidi types it.
+        print("KEEPING BROWSER OPEN 10 MINUTES — code stays valid, type it now", flush=True)
+        time.sleep(600)
         browser.close()
 
 
