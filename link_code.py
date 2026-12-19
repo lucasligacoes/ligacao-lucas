@@ -19,7 +19,15 @@ PHONE = sys.argv[1] if len(sys.argv) > 1 else "21978603678"
 
 def main():
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+        browser = p.chromium.launch(
+            headless=True,
+            args=[
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+                "--disable-gpu",
+                "--disable-extensions",
+            ],
+        )
         ctx = browser.new_context(
             viewport={"width": 1280, "height": 800},
             user_agent=(
@@ -28,7 +36,11 @@ def main():
             ),
         )
         page = ctx.new_page()
-        page.goto("https://web.whatsapp.com/", timeout=120000)
+        page.goto(
+            "https://web.whatsapp.com/",
+            timeout=120000,
+            wait_until="domcontentloaded",
+        )
         try:
             page.wait_for_selector("canvas", timeout=60000)
         except Exception:
