@@ -116,6 +116,19 @@ def find_call_button(page):
     return None
 
 
+def mic_buttons(page):
+    """All mic buttons on the page with label, disabled and visible state."""
+    try:
+        return page.evaluate("""() => {
+          return [...document.querySelectorAll('button')].filter(b => /microfone|microphone/i.test(b.getAttribute('aria-label') || '')).map(b => {
+            const r = b.getBoundingClientRect();
+            return {label: (b.getAttribute('aria-label') || ''), disabled: !!b.disabled || b.getAttribute('aria-disabled') === 'true', visible: r.width > 0 && r.height > 0, x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2)};
+          });
+        }""") or []
+    except Exception:
+        return []
+
+
 def mic_button_state(page):
     """Current mic button state in the call panel, or '' if not found.
     Returns the JSON string with label + pressed, e.g.
@@ -134,6 +147,11 @@ def mic_button_state(page):
         return ""
 
 
+def _mic_is_muted(state):
+    low = (state or "").lower()
+    return "ligar microfone" in low or "ativar microfone" in low or "unmute" in low
+
+
 def ensure_mic_unmuted(page):
     """Make sure the call's microphone is ON in the WhatsApp Web call panel.
 
@@ -143,44 +161,62 @@ def ensure_mic_unmuted(page):
     its own mic button is muted. After the call connects, look for the mic
     button in the call panel: if it offers to turn the mic ON ("ligar
     microfone" / "ativar microfone" / "unmute"), click it — then VERIFY the
-    state actually changed (earlier the click was logged but never verified,
-    and the mic stayed muted). If the click does not change the state, retry
-    once via JavaScript click. Returns True only when the mic is on.
+    state actually changed. A plain Playwright click was logged as done but
+    the label never changed, so now try, in order: Playwright click, JS
+    el.click(), and a real mouse click at the button's centre coordinates.
+    After each attempt re-read the state; stop as soon as the mic is ON.
+    If the mic cannot be confirmed ON, return False so the caller aborts
+    instead of playing the pitch into a muted mic and reporting success.
     """
     state = mic_button_state(page)
     log(f"mic button state: {state}")
-    low = state.lower()
-    if ("ligar microfone" in low or "ativar microfone" in low or "unmute" in low):
-        clicked = False
-        try:
-            btn = page.get_by_role("button", name=re.compile(r"Ligar microfone|Ativar microfone|Unmute", re.I)).first
-            btn.click(timeout=3000)
-            clicked = True
-            log("mic was muted — clicked to unmute")
-        except Exception as e:
-            log(f"playwright click failed: {e}; trying JS click")
-            try:
-                page.evaluate("""() => {
-                  const b = [...document.querySelectorAll('button')].find(x => /ligar microfone|ativar microfone|unmute/i.test(x.getAttribute('aria-label') || ''));
-                  if (b) b.click();
-                }""")
-                clicked = True
-                log("mic was muted — JS-clicked to unmute")
-            except Exception as e2:
-                log(f"JS click failed too: {e2}")
-                return False
-        if clicked:
-            page.wait_for_timeout(2000)
-            after = mic_button_state(page)
-            log(f"mic button state after unmute: {after}")
-            alow = after.lower()
-            if "ligar microfone" in alow or "ativar microfone" in alow or "unmute" in alow:
-                log("WARNING: mic button STILL shows muted after click — unmute did not take")
-                return False
-            log("mic confirmed ON")
-            return True
-        return False
-    return True
+    log(f"mic buttons: {json.dumps(mic_buttons(page), ensure_ascii=False)}")
+    if not _mic_is_muted(state):
+        return True
+    # Attempt 1: Playwright click on the button by role/name.
+    try:
+        btn = page.get_by_role("button", name=re.compile(r"Ligar microfone|Ativar microfone|Unmute", re.I)).first
+        btn.click(timeout=3000)
+        log("mic was muted — Playwright-clicked to unmute")
+    except Exception as e:
+        log(f"Playwright click failed: {e}")
+    page.wait_for_timeout(1500)
+    state = mic_button_state(page)
+    log(f"mic button state after Playwright click: {state}")
+    if not _mic_is_muted(state):
+        log("mic confirmed ON after Playwright click")
+        return True
+    # Attempt 2: JS el.click() on the mic button.
+    try:
+        page.evaluate("""() => {
+          const b = [...document.querySelectorAll('button')].find(x => /ligar microfone|ativar microfone|unmute/i.test(x.getAttribute('aria-label') || ''));
+          if (b) b.click();
+        }""")
+        log("mic still muted — JS-clicked to unmute")
+    except Exception as e:
+        log(f"JS click failed: {e}")
+    page.wait_for_timeout(1500)
+    state = mic_button_state(page)
+    log(f"mic button state after JS click: {state}")
+    if not _mic_is_muted(state):
+        log("mic confirmed ON after JS click")
+        return True
+    # Attempt 3: real mouse click at the button's centre coordinates.
+    try:
+        btns = mic_buttons(page)
+        if btns:
+            page.mouse.click(btns[0]["x"], btns[0]["y"])
+            log(f"mic still muted — mouse-clicked at ({btns[0]['x']}, {btns[0]['y']})")
+    except Exception as e:
+        log(f"mouse click failed: {e}")
+    page.wait_for_timeout(1500)
+    state = mic_button_state(page)
+    log(f"mic button state after mouse click: {state}")
+    if not _mic_is_muted(state):
+        log("mic confirmed ON after mouse click")
+        return True
+    log("WARNING: mic button STILL shows muted after all click attempts — unmute did not take")
+    return False
 
 
 def call_panel_text(page):
