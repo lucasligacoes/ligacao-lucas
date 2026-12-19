@@ -63,16 +63,39 @@ def main():
             page.wait_for_timeout(2000)
         except Exception as e:
             print("COUNTRY SELECTOR CLICK FAILED:", e)
-        # 2. Now the country list is open: scroll Brazil into view and click.
+        # 2. The country list is virtualized (only the visible region is in
+        # the DOM), so 'Brazil' is not findable by scrolling. Use the list's
+        # SEARCH field: type 'Brazil' to filter, then click the result.
+        brazil_ok = False
         try:
+            search = page.locator(
+                "input[placeholder*='earch'], input[placeholder*='esquisar']"
+            ).first
+            search.wait_for(state="visible", timeout=8000)
+            search.fill("Brazil", timeout=5000)
+            print("SEARCH: typed Brazil")
+            page.wait_for_timeout(1500)
             brazil = page.locator("text=Brazil").first
-            brazil.scroll_into_view_if_needed(timeout=10000)
-            page.wait_for_timeout(500)
+            brazil.scroll_into_view_if_needed(timeout=5000)
             brazil.click(timeout=5000, force=True)
             print("COUNTRY: Brazil clicked")
             page.wait_for_timeout(1500)
+            brazil_ok = True
         except Exception as e:
-            print("COUNTRY_SELECT_FAILED:", e)
+            print("COUNTRY_SEARCH_FAILED:", e)
+        # 3. Verify the country code is now +55 before filling the number.
+        try:
+            body_now = page.inner_text("body")
+            if "+55" in body_now:
+                print("COUNTRY VERIFIED: +55 on screen")
+            else:
+                print("COUNTRY NOT +55 — aborting before filling")
+                print("---- PAGE TEXT ----")
+                print(body_now)
+                browser.close()
+                return
+        except Exception as e:
+            print("verify failed:", e)
         # 2. Fill the phone input (data-testid=phone-number-input).
         # Use force fill; if that fails, set the value with JS and fire events.
         filled = False
