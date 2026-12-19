@@ -1,19 +1,39 @@
 """Screenshot the WhatsApp Web QR code for linking a new account.
 
 Opens web.whatsapp.com in a FRESH Chromium (no session), waits for the QR
-canvas, screenshots just the QR code, saves it as qr.png in the repo, and
-KEEPS the browser open for 4 minutes so the QR stays valid while Heidi
-scans it.
+canvas, screenshots just the QR code, saves it as qr.png, pushes it to the
+repo ITSELF right away (no second terminal needed), and KEEPS the browser
+open for 10 minutes so the QR stays valid while Heidi scans it.
 
 Usage: ./venv/bin/python qr_shot.py
-Output: qr.png in the repo folder.
+Output: qr.png in the repo folder (pushed to origin/main).
 """
+import subprocess
 import time
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
 BASE = Path(__file__).resolve().parent
+
+
+def git_push_qr():
+    try:
+        subprocess.run(["git", "add", "qr.png"], cwd=BASE, check=True, capture_output=True)
+        subprocess.run(
+            [
+                "git", "-c", "user.name=lucasligacoes",
+                "-c", "user.email=meteplano777@gmail.com",
+                "commit", "-qm", "qr.png — QR do WhatsApp Web",
+            ],
+            cwd=BASE, check=True, capture_output=True,
+        )
+        subprocess.run(["git", "push"], cwd=BASE, check=True, capture_output=True)
+        print("QR_PUSHED to origin/main", flush=True)
+        return True
+    except Exception as e:
+        print(f"QR_PUSH_FAILED: {e}", flush=True)
+        return False
 
 
 def main():
@@ -51,10 +71,11 @@ def main():
         canvas = page.locator("canvas").first
         out = BASE / "qr.png"
         canvas.screenshot(path=str(out))
-        print(f"QR_SAVED: {out} ({out.stat().st_size} bytes)")
+        print(f"QR_SAVED: {out} ({out.stat().st_size} bytes)", flush=True)
+        git_push_qr()
         # Keep the browser alive so the QR stays valid while Heidi scans.
-        print("KEEPING BROWSER OPEN 4 MINUTES — QR stays valid, scan now")
-        time.sleep(240)
+        print("KEEPING BROWSER OPEN 10 MINUTES — QR stays valid, scan now", flush=True)
+        time.sleep(600)
         browser.close()
         print("DONE")
 
