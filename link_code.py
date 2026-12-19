@@ -1,9 +1,10 @@
 """Get a WhatsApp Web 'Log in with phone number' code for a given number.
 
 Opens web.whatsapp.com in a FRESH Chromium context (no cookies, no session),
-clicks 'Log in with phone number', selects Brazil (+55), enters the number,
-and prints the 8-char code Heidi must type on her phone: WhatsApp >
-Settings > Linked Devices > Link a Device > Link with phone number instead.
+clicks 'Log in with phone number', selects Brazil (+55) from the country
+list, enters the number, and prints the 8-char code Heidi must type on her
+phone: WhatsApp > Settings > Linked Devices > Link a Device >
+Link with phone number instead.
 
 Usage: python3 link_code.py 21978603678
 """
@@ -52,45 +53,51 @@ def main():
             print("NO_LINK_OPTION — could not find the phone-number link option")
             browser.close()
             return
-        page.wait_for_timeout(2000)
-        # 1. Select the country: click the country selector (shows e.g.
-        # 'United States' / '+1') and pick Brazil.
+        page.wait_for_timeout(3000)
+        # 1. Select Brazil: the country list is already open on the page.
+        # Scroll the Brazil entry into view and click it with force.
         try:
-            page.get_by_text("United States", exact=False).first.click(timeout=5000)
-            page.wait_for_timeout(1000)
-            # A country list appears; type Brazil to filter, then click it.
-            search = page.locator("input[placeholder*='earch'], input[placeholder*='esquisar']").first
-            if search.is_visible():
-                search.fill("Brazil")
-                page.wait_for_timeout(1000)
-            page.get_by_text("Brazil", exact=False).first.click(timeout=5000)
-            print("COUNTRY: Brazil selected")
-            page.wait_for_timeout(1000)
+            brazil = page.locator("text=Brazil").first
+            brazil.scroll_into_view_if_needed(timeout=10000)
+            page.wait_for_timeout(500)
+            brazil.click(timeout=5000, force=True)
+            print("COUNTRY: Brazil clicked")
+            page.wait_for_timeout(1500)
         except Exception as e:
             print("COUNTRY_SELECT_FAILED:", e)
-        # 2. Fill the phone number field: the visible input AFTER the country
-        # selector (the one whose placeholder is a phone number, not the
-        # search box). Pick the last visible text input on the page.
+        # 2. Fill the phone input (data-testid=phone-number-input).
+        # Use force fill; if that fails, set the value with JS and fire events.
         filled = False
-        for inp in page.locator("input").all():
+        try:
+            inp = page.locator('[data-testid="phone-number-input"]').first
+            inp.wait_for(state="visible", timeout=10000)
+            inp.fill(PHONE, timeout=5000, force=True)
+            val = inp.input_value()
+            print("FILLED phone input, value now:", val)
+            if PHONE in val.replace(" ", "").replace("-", ""):
+                filled = True
+        except Exception as e:
+            print("fill with force failed:", e)
+        if not filled:
             try:
-                if not inp.is_visible():
-                    continue
-                ph = (inp.get_attribute("placeholder") or "").lower()
-                typ = (inp.get_attribute("type") or "").lower()
-                if "search" in ph or "pesquis" in ph:
-                    continue
-                if typ in ("tel", "text", ""):
-                    inp.click(timeout=3000)
-                    inp.fill(PHONE, timeout=5000)
-                    val = inp.input_value()
-                    print("FILLED input, value now:", val)
-                    if PHONE in val.replace(" ", "").replace("-", ""):
-                        filled = True
-                        break
+                page.evaluate(
+                    """(phone) => {
+                        const el = document.querySelector('[data-testid="phone-number-input"]');
+                        if (!el) return false;
+                        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+                        setter.call(el, phone);
+                        el.dispatchEvent(new Event('input', {bubbles: true}));
+                        el.dispatchEvent(new Event('change', {bubbles: true}));
+                        return true;
+                    }""",
+                    PHONE,
+                )
+                val = page.locator('[data-testid="phone-number-input"]').first.input_value()
+                print("JS-FILLED phone input, value now:", val)
+                if PHONE in val.replace(" ", "").replace("-", ""):
+                    filled = True
             except Exception as e:
-                print("fill attempt failed:", e)
-                continue
+                print("JS fill failed:", e)
         if not filled:
             print("NO_INPUT — could not fill the phone number")
             print("---- PAGE TEXT ----")
@@ -100,7 +107,7 @@ def main():
         # 3. Submit.
         for label in ["Next", "Avançar", "Próximo"]:
             try:
-                page.get_by_text(label, exact=True).first.click(timeout=5000)
+                page.get_by_text(label, exact=True).first.click(timeout=5000, force=True)
                 print("CLICKED:", label)
                 break
             except Exception:
