@@ -54,8 +54,16 @@ def main():
             browser.close()
             return
         page.wait_for_timeout(3000)
-        # 1. Select Brazil: the country list is already open on the page.
-        # Scroll the Brazil entry into view and click it with force.
+        # 1. Open the country list: click the country selector (it shows the
+        # currently selected country, e.g. 'United States' / '+1'). The list
+        # only opens after this click — it is NOT already open.
+        try:
+            page.get_by_text("United States", exact=False).first.click(timeout=5000)
+            print("COUNTRY SELECTOR clicked")
+            page.wait_for_timeout(2000)
+        except Exception as e:
+            print("COUNTRY SELECTOR CLICK FAILED:", e)
+        # 2. Now the country list is open: scroll Brazil into view and click.
         try:
             brazil = page.locator("text=Brazil").first
             brazil.scroll_into_view_if_needed(timeout=10000)
