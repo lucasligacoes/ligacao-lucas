@@ -63,27 +63,42 @@ def main():
             page.wait_for_timeout(2000)
         except Exception as e:
             print("COUNTRY SELECTOR CLICK FAILED:", e)
-        # 2. The country list is virtualized (only the visible region is in
-        # the DOM), so 'Brazil' is not findable by scrolling. Use the list's
-        # SEARCH field: type 'Brazil' to filter, then click the result.
+        # 2. Pick Brazil with JavaScript: the list has no search field and
+        # its rows are virtualized, so Playwright locators time out. Find the
+        # row whose text starts with 'Brazil' and contains '+55', and click
+        # it directly in the DOM.
         brazil_ok = False
         try:
-            search = page.locator(
-                "input[placeholder*='earch'], input[placeholder*='esquisar']"
-            ).first
-            search.wait_for(state="visible", timeout=8000)
-            search.fill("Brazil", timeout=5000)
-            print("SEARCH: typed Brazil")
+            res = page.evaluate(
+                """() => {
+                    const els = [...document.querySelectorAll('div, li, span')];
+                    const row = els.find(el => {
+                        const t = (el.textContent || '').trim();
+                        return t.startsWith('Brazil') && t.includes('+55');
+                    });
+                    if (!row) return 'not found';
+                    row.scrollIntoView({block: 'center'});
+                    row.click();
+                    return 'clicked: ' + row.textContent.trim().slice(0, 80);
+                }"""
+            )
+            print("JS BRAZIL:", res)
             page.wait_for_timeout(1500)
-            brazil = page.locator("text=Brazil").first
-            brazil.scroll_into_view_if_needed(timeout=5000)
-            brazil.click(timeout=5000, force=True)
-            print("COUNTRY: Brazil clicked")
-            page.wait_for_timeout(1500)
-            brazil_ok = True
+            if res.startswith("clicked"):
+                brazil_ok = True
         except Exception as e:
-            print("COUNTRY_SEARCH_FAILED:", e)
-        # 3. Verify the country code is now +55 before filling the number.
+            print("JS BRAZIL FAILED:", e)
+        # 3. Fallback: type-ahead — type 'Brazil' on the keyboard, then Enter.
+        if not brazil_ok:
+            try:
+                page.keyboard.type("Brazil", delay=80)
+                page.wait_for_timeout(1500)
+                page.keyboard.press("Enter")
+                page.wait_for_timeout(1500)
+                print("TYPEAHEAD: typed Brazil + Enter")
+            except Exception as e:
+                print("TYPEAHEAD FAILED:", e)
+        # 4. Verify the country code is now +55 before filling the number.
         try:
             body_now = page.inner_text("body")
             if "+55" in body_now:
