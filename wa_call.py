@@ -116,19 +116,13 @@ def find_call_button(page):
     return None
 
 
-def ensure_mic_unmuted(page):
-    """Make sure the call's microphone is ON in the WhatsApp Web call panel.
-
-    Heidi reported the call connects but she hears nothing: on her phone the
-    other side shows as muted ("microfone silenciado"). The pitch plays into
-    the virtual mic (paplay rc=0) but WhatsApp Web does not transmit it while
-    its own mic button is muted. After the call connects, look for the mic
-    button in the call panel: if it offers to turn the mic ON ("Ativar
-    microfone" / "Unmute"), click it. If it offers to mute ("Silenciar
-    microfone"), the mic is already on — leave it alone.
-    Returns True when the mic is on (or no button was found to judge by)."""
+def mic_button_state(page):
+    """Current mic button state in the call panel, or '' if not found.
+    Returns the JSON string with label + pressed, e.g.
+    {"label":"ligar microfone","pressed":null} when muted,
+    {"label":"desligar microfone",...} when on."""
     try:
-        state = page.evaluate("""() => {
+        return page.evaluate("""() => {
           const btns = [...document.querySelectorAll('button')];
           const mic = btns.find(b => /microfone|microphone/i.test(b.getAttribute('aria-label') || ''));
           if (!mic) return 'no-mic-button';
@@ -136,22 +130,57 @@ def ensure_mic_unmuted(page):
           const pressed = mic.getAttribute('aria-pressed');
           return JSON.stringify({label: label, pressed: pressed});
         }""") or ""
-        log(f"mic button state: {state}")
-        low = state.lower()
-        if ("ligar microfone" in low or "ativar microfone" in low or "unmute" in low):
+    except Exception:
+        return ""
+
+
+def ensure_mic_unmuted(page):
+    """Make sure the call's microphone is ON in the WhatsApp Web call panel.
+
+    Heidi reported the call connects but she hears nothing: on her phone the
+    other side shows as muted ("microfone silenciado"). The pitch plays into
+    the virtual mic (paplay rc=0) but WhatsApp Web does not transmit it while
+    its own mic button is muted. After the call connects, look for the mic
+    button in the call panel: if it offers to turn the mic ON ("ligar
+    microfone" / "ativar microfone" / "unmute"), click it — then VERIFY the
+    state actually changed (earlier the click was logged but never verified,
+    and the mic stayed muted). If the click does not change the state, retry
+    once via JavaScript click. Returns True only when the mic is on.
+    """
+    state = mic_button_state(page)
+    log(f"mic button state: {state}")
+    low = state.lower()
+    if ("ligar microfone" in low or "ativar microfone" in low or "unmute" in low):
+        clicked = False
+        try:
+            btn = page.get_by_role("button", name=re.compile(r"Ligar microfone|Ativar microfone|Unmute", re.I)).first
+            btn.click(timeout=3000)
+            clicked = True
+            log("mic was muted — clicked to unmute")
+        except Exception as e:
+            log(f"playwright click failed: {e}; trying JS click")
             try:
-                btn = page.get_by_role("button", name=re.compile(r"Ligar microfone|Ativar microfone|Unmute", re.I)).first
-                btn.click(timeout=3000)
-                log("mic was muted — clicked to unmute")
-                page.wait_for_timeout(1000)
-                return True
-            except Exception as e:
-                log(f"could not click unmute button: {e}")
+                page.evaluate("""() => {
+                  const b = [...document.querySelectorAll('button')].find(x => /ligar microfone|ativar microfone|unmute/i.test(x.getAttribute('aria-label') || ''));
+                  if (b) b.click();
+                }""")
+                clicked = True
+                log("mic was muted — JS-clicked to unmute")
+            except Exception as e2:
+                log(f"JS click failed too: {e2}")
                 return False
-        return True
-    except Exception as e:
-        log(f"ensure_mic_unmuted failed: {e}")
-        return True
+        if clicked:
+            page.wait_for_timeout(2000)
+            after = mic_button_state(page)
+            log(f"mic button state after unmute: {after}")
+            alow = after.lower()
+            if "ligar microfone" in alow or "ativar microfone" in alow or "unmute" in alow:
+                log("WARNING: mic button STILL shows muted after click — unmute did not take")
+                return False
+            log("mic confirmed ON")
+            return True
+        return False
+    return True
 
 
 def call_panel_text(page):
@@ -357,8 +386,16 @@ def main():
         ev("connected", reason)
         # The mic must be ON in WhatsApp Web's call panel, otherwise the
         # pitch plays into the virtual mic but nothing is transmitted
-        # (Heidi sees "microfone silenciado" on her phone).
-        ensure_mic_unmuted(page)
+        # (Heidi sees "microfone silenciado" on her phone). If the mic
+        # cannot be confirmed ON, do NOT play the pitch — it would be a
+        # false success. Abort so the log says plainly the mic stayed muted.
+        if not ensure_mic_unmuted(page):
+            ev("mic_still_muted", "could not confirm mic ON after unmute attempts")
+            result["connect_reason"] = reason + " | mic_still_muted"
+            rec.terminate()
+            RESULT.write_text(json.dumps(result, indent=2))
+            ctx.close()
+            return 3
         # Play the pitch into the virtual mic
         play = subprocess.run(
             ["paplay", "--device=mic_in", args.pitch],
