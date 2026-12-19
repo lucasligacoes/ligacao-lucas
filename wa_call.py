@@ -137,9 +137,10 @@ def ensure_mic_unmuted(page):
           return JSON.stringify({label: label, pressed: pressed});
         }""") or ""
         log(f"mic button state: {state}")
-        if "ativar microfone" in state.lower() or "unmute" in state.lower():
+        low = state.lower()
+        if ("ligar microfone" in low or "ativar microfone" in low or "unmute" in low):
             try:
-                btn = page.get_by_role("button", name=re.compile(r"Ativar microfone|Unmute", re.I)).first
+                btn = page.get_by_role("button", name=re.compile(r"Ligar microfone|Ativar microfone|Unmute", re.I)).first
                 btn.click(timeout=3000)
                 log("mic was muted — clicked to unmute")
                 page.wait_for_timeout(1000)
