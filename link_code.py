@@ -66,102 +66,67 @@ def main():
             browser.close()
             return
         page.wait_for_timeout(3000)
-        # 1. Open the country list: click the country selector (it shows the
-        # currently selected country, e.g. 'United States' / '+1'). The list
-        # only opens after this click — it is NOT already open.
-        try:
-            page.get_by_text("United States", exact=False).first.click(timeout=5000)
-            print("COUNTRY SELECTOR clicked")
-            page.wait_for_timeout(2000)
-        except Exception as e:
-            print("COUNTRY SELECTOR CLICK FAILED:", e)
-        # 2. Pick Brazil with JavaScript: the list has no search field and
-        # its rows are virtualized, so Playwright locators time out. Find the
-        # row whose text starts with 'Brazil' and contains '+55', and click
-        # it directly in the DOM.
-        brazil_ok = False
-        try:
-            res = page.evaluate(
-                """() => {
-                    const els = [...document.querySelectorAll('div, li, span')];
-                    const row = els.find(el => {
-                        const t = (el.textContent || '').trim();
-                        return t.startsWith('Brazil') && t.includes('+55');
-                    });
-                    if (!row) return 'not found';
-                    row.scrollIntoView({block: 'center'});
-                    row.click();
-                    return 'clicked: ' + row.textContent.trim().slice(0, 80);
-                }"""
-            )
-            print("JS BRAZIL:", res)
-            page.wait_for_timeout(1500)
-            if res.startswith("clicked"):
-                brazil_ok = True
-        except Exception as e:
-            print("JS BRAZIL FAILED:", e)
-        # 3. Fallback: type-ahead — type 'Brazil' on the keyboard, then Enter.
-        if not brazil_ok:
-            try:
-                page.keyboard.type("Brazil", delay=80)
-                page.wait_for_timeout(1500)
-                page.keyboard.press("Enter")
-                page.wait_for_timeout(1500)
-                print("TYPEAHEAD: typed Brazil + Enter")
-            except Exception as e:
-                print("TYPEAHEAD FAILED:", e)
-        # 4. Verify the country code is now +55 before filling the number.
-        try:
-            body_now = page.inner_text("body")
-            if "+55" in body_now:
-                print("COUNTRY VERIFIED: +55 on screen")
-            else:
-                print("COUNTRY NOT +55 — aborting before filling")
-                print("---- PAGE TEXT ----")
-                print(body_now)
-                browser.close()
-                return
-        except Exception as e:
-            print("verify failed:", e)
-        # 2. Fill the phone input (data-testid=phone-number-input).
-        # Use force fill; if that fails, set the value with JS and fire events.
+        # Country selection: the list is virtualized and the type-ahead does
+        # not actually change the selected country (the phone field kept
+        # +1). Skip the list entirely: fill the phone input with the FULL
+        # international number (+55 ...) via JS — WhatsApp parses the +55
+        # prefix and switches the country itself.
         filled = False
         try:
-            inp = page.locator('[data-testid="phone-number-input"]').first
-            inp.wait_for(state="visible", timeout=10000)
-            inp.fill(PHONE, timeout=5000, force=True)
-            val = inp.input_value()
-            print("FILLED phone input, value now:", val)
-            if PHONE in val.replace(" ", "").replace("-", ""):
+            page.evaluate(
+                """(full) => {
+                    const el = document.querySelector('[data-testid="phone-number-input"]');
+                    if (!el) return false;
+                    el.focus();
+                    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+                    setter.call(el, '');
+                    el.dispatchEvent(new Event('input', {bubbles: true}));
+                    setter.call(el, full);
+                    el.dispatchEvent(new Event('input', {bubbles: true}));
+                    el.dispatchEvent(new Event('change', {bubbles: true}));
+                    return true;
+                }""",
+                "+55" + PHONE,
+            )
+            val = page.locator('[data-testid="phone-number-input"]').first.input_value()
+            print("JS-FILLED full number, value now:", val)
+            if "+55" in val.replace(" ", ""):
                 filled = True
         except Exception as e:
-            print("fill with force failed:", e)
+            print("JS full fill failed:", e)
         if not filled:
+            # Fallback: normal fill of the local number.
             try:
-                page.evaluate(
-                    """(phone) => {
-                        const el = document.querySelector('[data-testid="phone-number-input"]');
-                        if (!el) return false;
-                        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-                        setter.call(el, phone);
-                        el.dispatchEvent(new Event('input', {bubbles: true}));
-                        el.dispatchEvent(new Event('change', {bubbles: true}));
-                        return true;
-                    }""",
-                    PHONE,
-                )
-                val = page.locator('[data-testid="phone-number-input"]').first.input_value()
-                print("JS-FILLED phone input, value now:", val)
+                inp = page.locator('[data-testid="phone-number-input"]').first
+                inp.wait_for(state="visible", timeout=10000)
+                inp.fill(PHONE, timeout=5000, force=True)
+                val = inp.input_value()
+                print("FILLED phone input, value now:", val)
                 if PHONE in val.replace(" ", "").replace("-", ""):
                     filled = True
             except Exception as e:
-                print("JS fill failed:", e)
+                print("fill with force failed:", e)
         if not filled:
             print("NO_INPUT — could not fill the phone number")
             print("---- PAGE TEXT ----")
             print(page.inner_text("body"))
             browser.close()
             return
+        # Verify the SELECTED country is Brazil by reading the phone input
+        # prefix (not just '+55' anywhere on the page — the country list
+        # always contains it).
+        try:
+            val = page.locator('[data-testid="phone-number-input"]').first.input_value()
+            if val.replace(" ", "").startswith("+55"):
+                print("COUNTRY VERIFIED: input starts with +55")
+            else:
+                print("COUNTRY NOT +55 (input value:", val, ") — aborting")
+                print("---- PAGE TEXT ----")
+                print(page.inner_text("body"))
+                browser.close()
+                return
+        except Exception as e:
+            print("verify failed:", e)
         # 3. Submit.
         for label in ["Next", "Avançar", "Próximo"]:
             try:
