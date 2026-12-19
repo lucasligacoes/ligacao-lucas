@@ -152,6 +152,45 @@ def _mic_is_muted(state):
     return "ligar microfone" in low or "ativar microfone" in low or "unmute" in low
 
 
+def preactivate_mic(page):
+    """Activate the mic stream on web.whatsapp.com BEFORE dialing.
+
+    Root cause hypothesis for the stuck muted mic: WhatsApp Web starts the
+    call with the mic muted because no mic stream is live yet, and the
+    unmute button then has nothing to unmute to — so every click method
+    (Playwright, JS, mouse coordinates) leaves the label on "Ligar
+    microfone". If getUserMedia succeeds here and the stream stays alive,
+    WhatsApp Web should start the call with the mic already ON, and no
+    unmute click is needed at all. Logs the mic permission state, the
+    devices found, and whether a stream was obtained. Returns True when a
+    live mic stream is held on window.__lucasMicStream.
+    """
+    try:
+        info = page.evaluate("""async () => {
+          const out = {perm: 'unknown', devices: [], gum: 'not-tried', tracks: 0};
+          try {
+            const st = await navigator.permissions.query({name: 'microphone'});
+            out.perm = st.state;
+          } catch (e) { out.perm = 'query-failed: ' + (e && e.message); }
+          try {
+            const devs = await navigator.mediaDevices.enumerateDevices();
+            out.devices = devs.filter(d => d.kind === 'audioinput').map(d => d.label || '(no label)');
+          } catch (e) { out.devices = ['enum-failed: ' + (e && e.message)]; }
+          try {
+            const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+            window.__lucasMicStream = stream;
+            out.gum = 'ok';
+            out.tracks = stream.getAudioTracks().length;
+          } catch (e) { out.gum = 'failed: ' + (e && e.name) + ' ' + (e && e.message); }
+          return out;
+        }""")
+        log(f"mic preactivate: {json.dumps(info, ensure_ascii=False)}")
+        return info.get("gum") == "ok"
+    except Exception as e:
+        log(f"mic preactivate failed: {e}")
+        return False
+
+
 def ensure_mic_unmuted(page):
     """Make sure the call's microphone is ON in the WhatsApp Web call panel.
 
@@ -214,6 +253,58 @@ def ensure_mic_unmuted(page):
     log(f"mic button state after mouse click: {state}")
     if not _mic_is_muted(state):
         log("mic confirmed ON after mouse click")
+        return True
+    # Attempt 4: keyboard — focus the mic button, press Enter, then Space.
+    # A keyboard activation is a different input path from a mouse click and
+    # is how a real user would toggle the button without a mouse.
+    try:
+        page.evaluate("""() => {
+          const b = [...document.querySelectorAll('button')].find(x => /ligar microfone|ativar microfone|unmute/i.test(x.getAttribute('aria-label') || ''));
+          if (b) b.focus();
+        }""")
+        page.keyboard.press("Enter")
+        log("mic still muted — keyboard Enter on focused mic button")
+    except Exception as e:
+        log(f"keyboard Enter failed: {e}")
+    page.wait_for_timeout(1500)
+    state = mic_button_state(page)
+    log(f"mic button state after keyboard Enter: {state}")
+    if not _mic_is_muted(state):
+        log("mic confirmed ON after keyboard Enter")
+        return True
+    try:
+        page.keyboard.press("Space")
+        log("mic still muted — keyboard Space on focused mic button")
+    except Exception as e:
+        log(f"keyboard Space failed: {e}")
+    page.wait_for_timeout(1500)
+    state = mic_button_state(page)
+    log(f"mic button state after keyboard Space: {state}")
+    if not _mic_is_muted(state):
+        log("mic confirmed ON after keyboard Space")
+        return True
+    # Attempt 5: full mouse event sequence via JS — mousedown, mouseup,
+    # click (bubbling) on the button AND on its first child element, in case
+    # the handler lives on a child and a bare el.click() does not reach it.
+    try:
+        page.evaluate("""() => {
+          const b = [...document.querySelectorAll('button')].find(x => /ligar microfone|ativar microfone|unmute/i.test(x.getAttribute('aria-label') || ''));
+          if (!b) return;
+          const targets = [b, b.firstElementChild].filter(Boolean);
+          for (const t of targets) {
+            for (const type of ['mousedown', 'mouseup', 'click']) {
+              t.dispatchEvent(new MouseEvent(type, {bubbles: true, cancelable: true, view: window}));
+            }
+          }
+        }""")
+        log("mic still muted — dispatched mousedown/mouseup/click sequence on button + child")
+    except Exception as e:
+        log(f"mouse event sequence failed: {e}")
+    page.wait_for_timeout(1500)
+    state = mic_button_state(page)
+    log(f"mic button state after mouse event sequence: {state}")
+    if not _mic_is_muted(state):
+        log("mic confirmed ON after mouse event sequence")
         return True
     log("WARNING: mic button STILL shows muted after all click attempts — unmute did not take")
     return False
@@ -373,6 +464,13 @@ def main():
             ctx.close()
             return 1
         ev("logged_in")
+
+        # Pre-activate the mic stream on web.whatsapp.com BEFORE dialing:
+        # if no mic stream is live, WhatsApp Web starts the call muted and
+        # the unmute button has nothing to unmute to (every click method
+        # leaves the label on "Ligar microfone"). A live stream should make
+        # the call start with the mic already ON.
+        preactivate_mic(page)
 
         # Open the chat via send link
         page.goto(f"https://web.whatsapp.com/send?phone={phone}", wait_until="domcontentloaded", timeout=120000)
