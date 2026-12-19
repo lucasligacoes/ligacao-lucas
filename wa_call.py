@@ -116,6 +116,43 @@ def find_call_button(page):
     return None
 
 
+def ensure_mic_unmuted(page):
+    """Make sure the call's microphone is ON in the WhatsApp Web call panel.
+
+    Heidi reported the call connects but she hears nothing: on her phone the
+    other side shows as muted ("microfone silenciado"). The pitch plays into
+    the virtual mic (paplay rc=0) but WhatsApp Web does not transmit it while
+    its own mic button is muted. After the call connects, look for the mic
+    button in the call panel: if it offers to turn the mic ON ("Ativar
+    microfone" / "Unmute"), click it. If it offers to mute ("Silenciar
+    microfone"), the mic is already on — leave it alone.
+    Returns True when the mic is on (or no button was found to judge by)."""
+    try:
+        state = page.evaluate("""() => {
+          const btns = [...document.querySelectorAll('button')];
+          const mic = btns.find(b => /microfone|microphone/i.test(b.getAttribute('aria-label') || ''));
+          if (!mic) return 'no-mic-button';
+          const label = (mic.getAttribute('aria-label') || '').toLowerCase();
+          const pressed = mic.getAttribute('aria-pressed');
+          return JSON.stringify({label: label, pressed: pressed});
+        }""") or ""
+        log(f"mic button state: {state}")
+        if "ativar microfone" in state.lower() or "unmute" in state.lower():
+            try:
+                btn = page.get_by_role("button", name=re.compile(r"Ativar microfone|Unmute", re.I)).first
+                btn.click(timeout=3000)
+                log("mic was muted — clicked to unmute")
+                page.wait_for_timeout(1000)
+                return True
+            except Exception as e:
+                log(f"could not click unmute button: {e}")
+                return False
+        return True
+    except Exception as e:
+        log(f"ensure_mic_unmuted failed: {e}")
+        return True
+
+
 def call_panel_text(page):
     """Text of the floating call panel only (scoped to the container of the
     End-call button). The old code read the whole body, so its mm:ss regex
@@ -317,6 +354,10 @@ def main():
             return 2
 
         ev("connected", reason)
+        # The mic must be ON in WhatsApp Web's call panel, otherwise the
+        # pitch plays into the virtual mic but nothing is transmitted
+        # (Heidi sees "microfone silenciado" on her phone).
+        ensure_mic_unmuted(page)
         # Play the pitch into the virtual mic
         play = subprocess.run(
             ["paplay", "--device=mic_in", args.pitch],
