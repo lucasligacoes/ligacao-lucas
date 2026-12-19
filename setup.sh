@@ -9,7 +9,20 @@ cd "$(dirname "$0")"
 
 echo "== apt packages =="
 sudo apt-get update -qq
-sudo apt-get install -y -qq python3 python3-venv python3-pip pulseaudio pulseaudio-utils ffmpeg libzbar0 > /tmp/apt.log 2>&1 || { echo "apt failed - see /tmp/apt.log"; exit 1; }
+sudo apt-get install -y -qq python3 python3-venv python3-pip pulseaudio pulseaudio-utils ffmpeg libzbar0 libasound2-plugins alsa-utils > /tmp/apt.log 2>&1 || { echo "apt failed - see /tmp/apt.log"; exit 1; }
+
+# ALSA -> PulseAudio bridge: Chromium enumerates audio via ALSA, and without
+# this it sees NO input device at all (enumerateDevices [] -> WhatsApp Web
+# shows "microfone silenciado" and the pitch never transmits). See
+# MIC-DIAGNOSIS.md. The bridge makes ALSA's default device the PulseAudio
+# default source (lucas_mic), so Chromium hears the virtual mic.
+cat > ~/.asoundrc <<'EOF'
+pcm.!default { type pulse }
+ctl.!default { type pulse }
+pcm.pulse { type pulse }
+ctl.pulse { type pulse }
+EOF
+echo "== ALSA bridge written to ~/.asoundrc =="
 
 echo "== Python venv + deps =="
 python3 -m venv venv
